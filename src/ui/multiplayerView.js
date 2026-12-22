@@ -38,6 +38,8 @@ export function createMultiplayerView({
   getSoundEnabled,
   setSoundEnabled,
   initialRoomCode = '',
+  onSaveReview = null,
+  onOpenReview = null,
 }) {
   const root = document.createElement('div');
   let subMode = 'online'; // 'online' | 'local'
@@ -826,9 +828,13 @@ export function createMultiplayerView({
       const roundKey = roomView.game.roundNumber * 1000 + roomView.game.turnNumber;
       if (onlineRoundModalShownForTurn !== roundKey) {
         onlineRoundModalShownForTurn = roundKey;
+        const reviewData = roomView.myGameReview || null;
+        if (onSaveReview && reviewData && reviewData.moves.length > 0) onSaveReview(reviewData);
         renderRoundOverModal(roundModal, {
           gameView: roomView.game,
           perspectiveSeat: roomView.mySeat,
+          reviewData,
+          onOpenReview,
           onClose: () => roundModal.classList.add('hidden'),
           onNextHand: () => sendOnlineAction({ type: 'next_round' }),
           onBackToLobby: roomView.isHost
@@ -1210,9 +1216,13 @@ export function createMultiplayerView({
     if (localGame.state.phase === 'round_over') {
       if (!localRoundModalShown) {
         localRoundModalShown = true;
+        const reviewData = localGame.getGameReviewForSeat(localActiveSeat);
+        if (onSaveReview && reviewData && reviewData.moves.length > 0) onSaveReview(reviewData);
         renderRoundOverModal(roundModal, {
           gameView,
           perspectiveSeat: localActiveSeat,
+          reviewData,
+          onOpenReview,
           onClose: () => roundModal.classList.add('hidden'),
           onNextHand: () => {
             roundModal.classList.add('hidden');

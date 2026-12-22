@@ -781,6 +781,8 @@ export function renderRoundOverModal(modalEl, opts) {
     onClose,
     onNextHand,
     onBackToLobby = null,
+    reviewData = null,
+    onOpenReview = null,
     nextHandLabel = 'Play Next Hand →',
   } = opts;
 
@@ -815,6 +817,7 @@ export function renderRoundOverModal(modalEl, opts) {
       <div class="modal-body" id="round-modal-body"></div>
       <div class="modal-footer">
         ${onBackToLobby ? `<button class="btn btn--ghost" id="round-lobby">Back to Lobby</button>` : ''}
+        ${onOpenReview && reviewData && reviewData.moves?.length > 0 ? `<button class="btn btn--emerald" id="round-review">📊 Game Review</button>` : ''}
         <button class="btn" id="round-inspect">Inspect Table</button>
         <button class="btn btn--primary" id="round-next">${nextHandLabel}</button>
       </div>
@@ -884,6 +887,21 @@ export function renderRoundOverModal(modalEl, opts) {
     body.appendChild(total);
   }
 
+  if (reviewData && reviewData.accuracy !== null && reviewData.totalMoves > 0) {
+    const revChip = document.createElement('div');
+    revChip.className = 'round-review-strip';
+    const acc = reviewData.accuracy;
+    const accColor = acc >= 85 ? '#2ecc71' : acc >= 68 ? '#f4c542' : '#f39c12';
+    revChip.innerHTML = `
+      <div>
+        <strong style="color:${accColor}; font-size:1.05rem;">${acc}% Accuracy</strong>
+        <span class="small muted" style="margin-left:6px;">${reviewData.ratingLabel} · ${reviewData.keyMoments.length} key moment${reviewData.keyMoments.length === 1 ? '' : 's'}</span>
+      </div>
+      <span class="small" style="color:var(--gold-bright);">★ ${reviewData.counts.best} · ? ${reviewData.counts.mistake} · ?? ${reviewData.counts.blunder}</span>
+    `;
+    body.appendChild(revChip);
+  }
+
   const myTakeaways =
     (info.takeawaysBySeat && info.takeawaysBySeat[perspectiveSeat]) || info.takeaways || [];
   if (myTakeaways.length > 0) {
@@ -896,6 +914,13 @@ export function renderRoundOverModal(modalEl, opts) {
   modalEl.querySelector('#round-close').addEventListener('click', () => onClose && onClose());
   modalEl.querySelector('#round-inspect').addEventListener('click', () => onClose && onClose());
   modalEl.querySelector('#round-next').addEventListener('click', () => onNextHand && onNextHand());
+  const reviewBtn = modalEl.querySelector('#round-review');
+  if (reviewBtn && onOpenReview && reviewData) {
+    reviewBtn.addEventListener('click', () => {
+      modalEl.classList.add('hidden');
+      onOpenReview(reviewData);
+    });
+  }
   if (onBackToLobby) {
     modalEl.querySelector('#round-lobby').addEventListener('click', () => onBackToLobby());
   }

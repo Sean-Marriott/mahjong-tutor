@@ -19,6 +19,7 @@ An interactive, zero-dependency **Singapore Mahjong (148-tile · 1–5 Tai)** we
   - **Live Online Rooms (Works Directly on GitHub Pages!)**: Uses encrypted WebRTC Peer-to-Peer (`PeerJS`) with 4-letter room codes and shareable invite links (`?room=CODE`) — no server setup required. Empty seats are auto-filled by AI agents, each player gets their own Tutor level (up to the host's ceiling), and concealed hands stay strictly private.
   - **Local / LAN Rooms**: Run `npm start` locally to use the built-in Node HTTP + Server-Sent Events (SSE) backend with open table discovery on your Wi-Fi.
   - **Pass & Play (Same Device)**: Play with 2–4 humans + AI agents on one screen with an automatic Privacy Curtain between turns.
+- **Game Review (Chess.com-style `Review` Tab)**: Grade every discard and claim (`★ Best`, `✓ Excellent`, `• Good`, `?! Inaccuracy`, `? Mistake`, `?? Blunder`) with an overall **Accuracy % ring**, interactive clickable SVG hand progress chart, **Coach** explanations, side-by-side `Your Move` vs `Best Move` tile snapshots, `⚡ Key Moment` jump button, keyboard arrow navigation, and saved history of your last 10 hands.
 - **Quick Drills**: Tile Flashcards (with toggleable Singapore Flowers, Seasons & Animals and hidden labels), Find the Winning Tile (Tenpai Waits), and Best Discard Trainer.
 - **Rules & Cheat Sheet Modal**: Two-box win checklist, Self-Draw vs. Shooter Pay, side-by-side 14-tile Valid Win vs. 0-Tai Trap visual examples, 1–5 Tai scoring table, payout chart, and gallery of all 46 Singapore tiles.
 

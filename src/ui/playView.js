@@ -8,7 +8,14 @@ import {
   renderRoundOverModal,
 } from './tableRenderer.js';
 
-export function createPlayView({ getBeginnerLabels, setBeginnerLabels, getSoundEnabled, setSoundEnabled }) {
+export function createPlayView({
+  getBeginnerLabels,
+  setBeginnerLabels,
+  getSoundEnabled,
+  setSoundEnabled,
+  onSaveReview = null,
+  onOpenReview = null,
+}) {
   const root = document.createElement('div');
   const game = new MahjongGame({ variant: 'singapore' });
 
@@ -275,9 +282,13 @@ export function createPlayView({ getBeginnerLabels, setBeginnerLabels, getSoundE
     if (game.state.phase === 'round_over') {
       if (!roundModalShown) {
         roundModalShown = true;
+        const reviewData = game.getGameReviewForSeat(0);
+        if (onSaveReview && reviewData && reviewData.moves.length > 0) onSaveReview(reviewData);
         renderRoundOverModal(roundModal, {
           gameView,
           perspectiveSeat: 0,
+          reviewData,
+          onOpenReview,
           onClose: () => roundModal.classList.add('hidden'),
           onNextHand: () => startNewHand(true),
         });
@@ -294,6 +305,9 @@ export function createPlayView({ getBeginnerLabels, setBeginnerLabels, getSoundE
   return {
     el: root,
     refresh: render,
+    getCurrentReview() {
+      return game.getGameReviewForSeat(0);
+    },
     onShow() {
       render();
       scheduleAIIfNeeded();

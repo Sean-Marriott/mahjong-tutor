@@ -3,6 +3,7 @@ import { createLearnView } from './ui/learnView.js';
 import { createPlayView } from './ui/playView.js';
 import { createMultiplayerView } from './ui/multiplayerView.js';
 import { createDrillsView } from './ui/drillsView.js';
+import { createReviewView } from './ui/reviewView.js';
 
 const app = document.getElementById('app');
 
@@ -27,10 +28,11 @@ topbar.innerHTML = `
     </div>
   </div>
   <nav class="nav-tabs" role="tablist">
-    <button class="nav-tab" data-tab="learn" role="tab">Learn (7 Lessons)</button>
+    <button class="nav-tab" data-tab="learn" role="tab">Learn</button>
     <button class="nav-tab" data-tab="play" role="tab">Play vs AI</button>
     <button class="nav-tab" data-tab="multiplayer" role="tab">Multiplayer</button>
-    <button class="nav-tab" data-tab="drills" role="tab">Quick Drills</button>
+    <button class="nav-tab" data-tab="drills" role="tab">Drills</button>
+    <button class="nav-tab" data-tab="review" role="tab">Review</button>
   </nav>
   <div class="topbar-actions">
     <button class="btn btn--sm" id="btn-rules">Rules &amp; Cheat Sheet</button>
@@ -52,12 +54,27 @@ const setBeginnerLabels = (val) => { beginnerLabels = val; };
 const getSoundEnabled = () => soundEnabled;
 const setSoundEnabled = (val) => { soundEnabled = val; };
 
+const reviewView = createReviewView({
+  getBeginnerLabels,
+  onGoToPlay: () => switchTab('play'),
+});
+
+const handleSaveReview = (review) => reviewView.addReview(review);
+const handleOpenReview = (review) => {
+  reviewView.openReview(review);
+  switchTab('review');
+};
+
 const playView = createPlayView({
   getBeginnerLabels,
   setBeginnerLabels,
   getSoundEnabled,
   setSoundEnabled,
+  onSaveReview: handleSaveReview,
+  onOpenReview: handleOpenReview,
 });
+
+reviewView.setLiveReviewProvider(() => playView.getCurrentReview());
 
 const multiplayerView = createMultiplayerView({
   getBeginnerLabels,
@@ -65,6 +82,8 @@ const multiplayerView = createMultiplayerView({
   getSoundEnabled,
   setSoundEnabled,
   initialRoomCode,
+  onSaveReview: handleSaveReview,
+  onOpenReview: handleOpenReview,
 });
 
 const drillsView = createDrillsView({
@@ -82,6 +101,7 @@ const views = {
   play: playView,
   multiplayer: multiplayerView,
   drills: drillsView,
+  review: reviewView,
 };
 
 Object.values(views).forEach((v) => {
@@ -115,6 +135,8 @@ topbar.querySelector('#btn-rules').addEventListener('click', () => rulesModal.op
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     rulesModal.close();
+  } else if (activeTab === 'review' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    reviewView.handleKey(e.key);
   }
 });
 

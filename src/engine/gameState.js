@@ -23,6 +23,11 @@ import {
   getVisibleCounts,
   summarizeHandDetails,
 } from './tutor.js';
+import {
+  classifyDiscardMove,
+  classifyClaimMove,
+  buildGameReview,
+} from './gameReview.js';
 import { normalizeTutorLevel } from './tutorLevels.js';
 
 export const SEAT_NAMES = ['You', 'Right', 'Across', 'Left'];
@@ -58,6 +63,7 @@ export class MahjongGame {
     this.undoStack = [];
     this.decisionLogBySeat = [[], [], [], []];
     this.decisionLog = this.decisionLogBySeat[0];
+    this.reviewLogBySeat = [[], [], [], []];
     this.lastHumanFeedbackBySeat = [null, null, null, null];
     this.startNewRound({ advanceDealer: false });
   }
@@ -164,6 +170,7 @@ export class MahjongGame {
     this.undoStack = [];
     this.decisionLogBySeat = [[], [], [], []];
     this.decisionLog = this.decisionLogBySeat[0];
+    this.reviewLogBySeat = [[], [], [], []];
     this.lastHumanFeedbackBySeat = [null, null, null, null];
 
     // Replace any Flowers, Seasons, or Animals dealt in initial 13-tile hands (Singapore mode)
@@ -244,6 +251,7 @@ export class MahjongGame {
     this.undoStack.push({
       state: cloneState(this.state),
       decisionLogBySeat: cloneState(this.decisionLogBySeat),
+      reviewLogBySeat: cloneState(this.reviewLogBySeat),
       lastHumanFeedbackBySeat: cloneState(this.lastHumanFeedbackBySeat),
     });
     if (this.undoStack.length > 30) {
@@ -265,6 +273,7 @@ export class MahjongGame {
     this.state = prev.state;
     this.decisionLogBySeat = prev.decisionLogBySeat;
     this.decisionLog = this.decisionLogBySeat[0];
+    this.reviewLogBySeat = prev.reviewLogBySeat || [[], [], [], []];
     this.lastHumanFeedbackBySeat = prev.lastHumanFeedbackBySeat;
     this.state.eventBanner = 'Undid last move — try another play!';
     return true;
@@ -323,6 +332,45 @@ export class MahjongGame {
     return true;
   }
 
+  _buildOutcomeForSeat(seat) {
+    const info = this.state.winnerInfo;
+    if (!info || this.state.phase !== 'round_over') {
+      return { status: 'in_progress', label: 'Current Hand' };
+    }
+    if (info.isDraw) {
+      return { status: 'draw', label: 'Exhaustive Draw' };
+    }
+    const unit = this._unitLabel();
+    const val = info.scoreResult
+      ? (info.scoreResult.totalTai !== undefined ? info.scoreResult.totalTai : info.scoreResult.totalFan)
+      : 0;
+    if (info.seat === seat) {
+      return { status: 'won', label: `Won (${val} ${unit})` };
+    }
+    const winnerName = this.state.players[info.seat]?.name || 'Opponent';
+    return { status: 'lost', label: `${winnerName} Won (${val} ${unit})` };
+  }
+
+  getGameReviewForSeat(seat = 0) {
+    const p = this.state.players[seat];
+    if (!p) return null;
+    const scoreDelta =
+      this.state.winnerInfo && Array.isArray(this.state.winnerInfo.scoreDeltas)
+        ? this.state.winnerInfo.scoreDeltas[seat] || 0
+        : 0;
+    return buildGameReview({
+      id: `${this.variant}-r${this.roundNumber}-s${seat}-${Date.now()}`,
+      moves: cloneState(this.reviewLogBySeat[seat] || []),
+      outcome: this._buildOutcomeForSeat(seat),
+      variant: this.variant,
+      roundWind: this.roundWind,
+      roundNumber: this.roundNumber,
+      seatWind: p.seatWind,
+      playerName: p.name,
+      scoreDelta,
+    });
+  }
+
   _finishAsDraw() {
     const takeawaysBySeat = this._buildAllRoundTakeaways();
     this.state.phase = 'round_over';
@@ -337,6 +385,7 @@ export class MahjongGame {
       takeaways: takeawaysBySeat[0],
       takeawaysBySeat,
     };
+    this.state.winnerInfo.reviewsBySeat = [0, 1, 2, 3].map((s) => this.getGameReviewForSeat(s));
     this.state.eventBanner = 'Wall is empty — Exhaustive Draw! No winner this hand.';
   }
 
@@ -396,6 +445,7 @@ export class MahjongGame {
       takeaways: takeawaysBySeat[0],
       takeawaysBySeat,
     };
+    this.state.winnerInfo.reviewsBySeat = [0, 1, 2, 3].map((s) => this.getGameReviewForSeat(s));
     const label = this.variant === 'singapore' && scoreResult ? ` (${scoreResult.totalTai} Tai)` : '';
     this.state.eventBanner = `${winner.name} wins by ${isSelfDraw ? 'Self-Draw' : `claiming ${formatTileName(winTile.type)}`}${label} (+${points} pts)!`;
   }
@@ -482,7 +532,27 @@ export class MahjongGame {
   declareSelfWin(seat = this.state.currentPlayer) {
     const actions = this.getSelfActions(seat);
     if (!actions.canWin) return false;
-    const winTile = this.state.drawnTile || this.state.players[seat].hand[this.state.players[seat].hand.length - 1];
+    const player = this.state.players[seat];
+    const winTile = this.state.drawnTile || player.hand[player.hand.length - 1];
+    if (player.isHuman) {
+      this.reviewLogBySeat[seat].push({
+        kind: 'self_win',
+        turn: this.state.turnNumber,
+        shortLabel: `WIN ${formatShortName(winTile.type)}`,
+        grade: 'best',
+        accuracy: 100,
+        shantenAfter: -1,
+        headline: `Self-Draw Win on ${formatTileName(winTile.type)}!`,
+        coachNote: 'Declared Self-Draw Win (Zimo) right on time!',
+        hand: player.hand.map((t) => ({ id: t.id, type: t.type })),
+        drawnTileId: winTile.id,
+        openMelds: cloneState(player.openMelds),
+        bonusTiles: cloneState(player.bonusTiles),
+        chosenTileId: winTile.id,
+        chosenType: winTile.type,
+        bestType: winTile.type,
+      });
+    }
     this._finishAsWin({ winnerSeat: seat, winTile, isSelfDraw: true });
     return true;
   }
@@ -612,6 +682,35 @@ export class MahjongGame {
               ? `Discarding ${chosen.name} stepped back ${shantenLoss} tile away compared to ${best.name} (${best.ukeire} live draws).`
               : `Discarding ${chosen.name} kept ${chosen.ukeire} live draws vs. ${best.name} (${best.ukeire} live draws).`,
         };
+        const reviewClass = classifyDiscardMove({
+          chosenType: chosen.type,
+          chosenShanten: chosen.shanten,
+          chosenUkeire: chosen.ukeire,
+          bestType: best.type,
+          bestShanten: best.shanten,
+          bestUkeire: best.ukeire,
+          bestReason: best.reason,
+        });
+        this.reviewLogBySeat[seat].push({
+          kind: 'discard',
+          turn: this.state.turnNumber,
+          shortLabel: `Discard ${formatShortName(chosen.type)}`,
+          ...reviewClass,
+          shantenAfter: chosen.shanten,
+          hand: player.hand.map((t) => ({ id: t.id, type: t.type })),
+          drawnTileId: this.state.drawnTile ? this.state.drawnTile.id : null,
+          openMelds: cloneState(player.openMelds),
+          bonusTiles: cloneState(player.bonusTiles),
+          chosenTileId: discarded.id,
+          chosenType: chosen.type,
+          chosenShanten: chosen.shanten,
+          chosenUkeire: chosen.ukeire,
+          chosenImproving: chosen.improvingTiles.slice(0, 8),
+          bestType: best.type,
+          bestShanten: best.shanten,
+          bestUkeire: best.ukeire,
+          bestImproving: best.improvingTiles.slice(0, 8),
+        });
       }
     }
 
@@ -764,6 +863,47 @@ export class MahjongGame {
 
     if (this.getHumanSeats().length === 1) {
       this.saveUndoPoint();
+    }
+
+    const claimPlayer = this.state.players[seat];
+    if (claimPlayer && claimPlayer.isHuman) {
+      const vis = this.getVisibleCountsForSeat(seat);
+      const advice = evaluateClaim({
+        concealedTiles: claimPlayer.hand,
+        openMelds: claimPlayer.openMelds,
+        discardTile: this.state.lastDiscard.tile,
+        claimOptions: legal,
+        visibleCounts: vis,
+        seatWind: claimPlayer.seatWind,
+        roundWind: this.roundWind,
+        allowSevenPairs: this.variant !== 'singapore',
+        unitLabel: this._unitLabel(),
+      });
+      const discardType = this.state.lastDiscard.tile.type;
+      const cls = classifyClaimMove({
+        chosenAction: action,
+        chosenOption: chowOption,
+        legal,
+        advice,
+        discardType,
+      });
+      const curShanten = calculateShanten(claimPlayer.hand, claimPlayer.openMelds.length, this._shantenOptions()).shanten;
+      this.reviewLogBySeat[seat].push({
+        kind: 'claim',
+        turn: this.state.turnNumber,
+        shortLabel: `Call ${action === 'win' ? 'WIN' : action.toUpperCase()} ${formatShortName(discardType)}`,
+        ...cls,
+        shantenAfter: action === 'win' ? -1 : curShanten,
+        hand: claimPlayer.hand.map((t) => ({ id: t.id, type: t.type })),
+        openMelds: cloneState(claimPlayer.openMelds),
+        bonusTiles: cloneState(claimPlayer.bonusTiles),
+        discardTile: { id: this.state.lastDiscard.tile.id, type: discardType },
+        fromPlayerName: this.state.players[this.state.lastDiscard.fromSeat]?.name || 'Opponent',
+        chosenAction: action,
+        chosenOption: chowOption ? chowOption.slice() : null,
+        recommendedAction: advice.recommendedAction,
+        recommendedOption: advice.recommendedOption ? advice.recommendedOption.slice() : null,
+      });
     }
 
     const fromSeat = this.state.lastDiscard.fromSeat;

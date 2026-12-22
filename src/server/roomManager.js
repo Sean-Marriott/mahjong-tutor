@@ -462,6 +462,17 @@ export class RoomManager {
       ? JSON.parse(JSON.stringify(rawAnalysis))
       : null;
 
+    // Privacy: strip other seats' game reviews from winnerInfo, expose only myGameReview
+    let sanitizedWinnerInfo = null;
+    if (s.winnerInfo) {
+      const { reviewsBySeat, ...rest } = s.winnerInfo;
+      sanitizedWinnerInfo = rest;
+    }
+    const myGameReview =
+      s.phase === 'round_over'
+        ? JSON.parse(JSON.stringify(g.getGameReviewForSeat(mySeat)))
+        : null;
+
     return {
       ...base,
       game: {
@@ -480,13 +491,14 @@ export class RoomManager {
         lastDiscard: s.lastDiscard,
         eventBanner: s.eventBanner,
         turnNumber: s.turnNumber,
-        winnerInfo: s.winnerInfo,
+        winnerInfo: sanitizedWinnerInfo,
         players: sanitizedPlayers,
       },
       mySelfActions,
       myPendingClaims: myPendingLegal,
       waitingOnClaimsFrom,
       myTutorAnalysis,
+      myGameReview,
     };
   }
 
