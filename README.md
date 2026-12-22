@@ -16,8 +16,9 @@ An interactive, zero-dependency **Singapore Mahjong (148-tile · 1–5 Tai)** we
   - Expandable **More hand details** drawer inside **Hand Status** (structure summary, suit mix bar, reachable hand paths, and tiles to watch for).
   - Single-click Undo, Auto-Sort, Beginner Labels toggle, and synthesized Web Audio tile sounds.
 - **Multiplayer (1–4 Humans + AI Auto-Fill)**:
-  - **Pass & Play (Same Device)**: Works directly on GitHub Pages with 2–4 humans + AI agents, per-player Tutor levels, and an automatic Privacy Curtain between turns.
-  - **Online / LAN Rooms**: Run `npm start` locally to host real-time multi-device rooms over Wi-Fi using Node's built-in HTTP + Server-Sent Events (SSE) with strict hidden-hand privacy and invite links (`?room=CODE`).
+  - **Live Online Rooms (Works Directly on GitHub Pages!)**: Uses encrypted WebRTC Peer-to-Peer (`PeerJS`) with 4-letter room codes and shareable invite links (`?room=CODE`) — no server setup required. Empty seats are auto-filled by AI agents, each player gets their own Tutor level (up to the host's ceiling), and concealed hands stay strictly private.
+  - **Local / LAN Rooms**: Run `npm start` locally to use the built-in Node HTTP + Server-Sent Events (SSE) backend with open table discovery on your Wi-Fi.
+  - **Pass & Play (Same Device)**: Play with 2–4 humans + AI agents on one screen with an automatic Privacy Curtain between turns.
 - **Quick Drills**: Tile Flashcards (with toggleable Singapore Flowers, Seasons & Animals and hidden labels), Find the Winning Tile (Tenpai Waits), and Best Discard Trainer.
 - **Rules & Cheat Sheet Modal**: Two-box win checklist, Self-Draw vs. Shooter Pay, side-by-side 14-tile Valid Win vs. 0-Tai Trap visual examples, 1–5 Tai scoring table, payout chart, and gallery of all 46 Singapore tiles.
 

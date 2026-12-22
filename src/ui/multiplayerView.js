@@ -6,6 +6,7 @@ import {
   getTutorLevelMeta,
 } from '../engine/tutorLevels.js';
 import { playSound } from './sound.js';
+import { createP2PHostSession, createP2PGuestSession } from '../net/p2pRoomClient.js';
 import {
   renderMahjongTable,
   renderTutorSidebar,
@@ -45,12 +46,15 @@ export function createMultiplayerView({
   let autoSort = true;
 
   // ---------- Online Room State ----------
+  let transportMode = 'detecting'; // 'detecting' | 'server' | 'p2p'
   let serverInfo = { port: 8080, lanUrls: [] };
   let openRooms = [];
   let onlineError = '';
   let onlineNotice = '';
-  let sseStatus = ''; // '' | 'connected' | 'reconnecting'
-  let session = null; // { code, playerId }
+  let onlineBusy = ''; // '' | 'creating' | 'joining'
+  let sseStatus = ''; // '' | 'connecting' | 'connected' | 'reconnecting'
+  let session = null; // { code, playerId, mode: 'server'|'p2p', ... }
+  let p2pSession = null;
   let roomView = null;
   let eventSource = null;
   let joinCodeDraft = (initialRoomCode || '').toUpperCase().slice(0, 4);
@@ -116,6 +120,19 @@ export function createMultiplayerView({
     });
   }
 
+  function buildInviteUrl(code) {
+    const u = new URL(window.location.href);
+    u.search = `?room=${encodeURIComponent(code)}`;
+    u.hash = '';
+    return u.toString();
+  }
+
+  function connChipLabel() {
+    if (sseStatus === 'connecting') return '○ Connecting…';
+    if (sseStatus === 'reconnecting') return '○ Reconnecting…';
+    return transportMode === 'p2p' ? '● Live P2P' : '● Live';
+  }
+
   // ---------- ONLINE / LAN HELPERS ----------
   async function loadServerAndRooms() {
     try {
@@ -125,6 +142,7 @@ export function createMultiplayerView({
       ]);
       if (infoRes && typeof infoRes.port === 'number') {
         hasBackendServer = true;
+        transportMode = 'server';
         serverInfo = infoRes;
         openRooms = roomsRes.rooms || [];
         if (subMode === 'online' && !session) {
@@ -135,10 +153,8 @@ export function createMultiplayerView({
       throw new Error('Static host');
     } catch {
       hasBackendServer = false;
-      if (!userPickedSubMode && !initialRoomCode && !session) {
-        subMode = 'local';
-        render();
-      } else if (subMode === 'online' && !session) {
+      transportMode = 'p2p';
+      if (subMode === 'online' && !session) {
         renderOnlineSetup();
       }
     }
@@ -152,84 +168,120 @@ export function createMultiplayerView({
     sseStatus = '';
   }
 
+  function applyIncomingView(nextView) {
+    const prevPhase = roomView && roomView.game ? roomView.game.phase : null;
+    const prevTurn = roomView && roomView.game ? roomView.game.turnNumber : -1;
+    const prevCurrent = roomView && roomView.game ? roomView.game.currentPlayer : -1;
+    const prevDrawnId = roomView && roomView.game && roomView.game.drawnTile ? roomView.game.drawnTile.id : null;
+    roomView = nextView;
+
+    if (roomView.game) {
+      if (roomView.game.turnNumber !== prevTurn || roomView.game.currentPlayer !== prevCurrent) {
+        onlineRevealHint = false;
+        onlineHoveredTile = null;
+      }
+      const newDrawnId = roomView.game.drawnTile ? roomView.game.drawnTile.id : null;
+      if (roomView.game.phase === 'round_over' && prevPhase !== 'round_over') {
+        playSound('win', getSoundEnabled());
+      } else if (roomView.myPendingClaims && (!prevPhase || prevPhase !== 'claim_window')) {
+        playSound('claim', getSoundEnabled());
+      } else if (
+        roomView.game.phase === 'player_turn' &&
+        roomView.game.currentPlayer === roomView.mySeat &&
+        newDrawnId !== null &&
+        newDrawnId !== prevDrawnId
+      ) {
+        playSound('draw', getSoundEnabled());
+      }
+    }
+    if (subMode === 'online') renderOnlineActive();
+  }
+
+  function updateConnChip(status) {
+    sseStatus = status;
+    const chip = body.querySelector('#mp-conn-chip');
+    if (chip) chip.textContent = connChipLabel();
+  }
+
   function connectSSE() {
     closeSSE();
-    if (!session) return;
+    if (!session || session.mode !== 'server') return;
     const url = `/api/rooms/${encodeURIComponent(session.code)}/events?playerId=${encodeURIComponent(session.playerId)}`;
     const es = new EventSource(url);
     eventSource = es;
 
-    es.onopen = () => {
-      sseStatus = 'connected';
-      const chip = body.querySelector('#mp-conn-chip');
-      if (chip) chip.textContent = '● Live';
-    };
+    es.onopen = () => updateConnChip('connected');
 
     es.addEventListener('update', (ev) => {
       try {
-        const prevPhase = roomView && roomView.game ? roomView.game.phase : null;
-        const prevTurn = roomView && roomView.game ? roomView.game.turnNumber : -1;
-        const prevCurrent = roomView && roomView.game ? roomView.game.currentPlayer : -1;
-        const prevDrawnId = roomView && roomView.game && roomView.game.drawnTile ? roomView.game.drawnTile.id : null;
-        roomView = JSON.parse(ev.data);
-
-        if (roomView.game) {
-          if (roomView.game.turnNumber !== prevTurn || roomView.game.currentPlayer !== prevCurrent) {
-            onlineRevealHint = false;
-            onlineHoveredTile = null;
-          }
-          const newDrawnId = roomView.game.drawnTile ? roomView.game.drawnTile.id : null;
-          if (roomView.game.phase === 'round_over' && prevPhase !== 'round_over') {
-            playSound('win', getSoundEnabled());
-          } else if (roomView.myPendingClaims && (!prevPhase || prevPhase !== 'claim_window')) {
-            playSound('claim', getSoundEnabled());
-          } else if (
-            roomView.game.phase === 'player_turn' &&
-            roomView.game.currentPlayer === roomView.mySeat &&
-            newDrawnId !== null &&
-            newDrawnId !== prevDrawnId
-          ) {
-            playSound('draw', getSoundEnabled());
-          }
-        }
-        if (subMode === 'online') renderOnlineActive();
+        applyIncomingView(JSON.parse(ev.data));
       } catch {
         // ignore parse error
       }
     });
 
-    es.onerror = () => {
-      sseStatus = 'reconnecting';
-      const chip = body.querySelector('#mp-conn-chip');
-      if (chip) chip.textContent = '○ Reconnecting…';
-    };
+    es.onerror = () => updateConnChip('reconnecting');
+  }
+
+  async function ensureTransportDetected() {
+    if (transportMode === 'detecting') {
+      await loadServerAndRooms();
+    }
   }
 
   async function handleCreateRoom() {
+    if (onlineBusy) return;
     onlineError = '';
+    onlineBusy = 'creating';
+    renderOnlineSetup();
+
     try {
-      const res = await apiJson('/api/rooms', {
-        method: 'POST',
-        body: JSON.stringify({
+      await ensureTransportDetected();
+      if (transportMode === 'server') {
+        const res = await apiJson('/api/rooms', {
+          method: 'POST',
+          body: JSON.stringify({
+            playerName: createNameDraft,
+            tutorLevel: createTutorDraft,
+            tutorMaxLevel: createMaxTutorDraft,
+            variant: createVariantDraft,
+            aiSpeedMs: createSpeedDraft,
+          }),
+        });
+        session = { mode: 'server', code: res.code, playerId: res.playerId };
+        roomView = res.view;
+        onlineNotice = '';
+        connectSSE();
+      } else {
+        const host = await createP2PHostSession({
           playerName: createNameDraft,
           tutorLevel: createTutorDraft,
           tutorMaxLevel: createMaxTutorDraft,
           variant: createVariantDraft,
           aiSpeedMs: createSpeedDraft,
-        }),
-      });
-      session = { code: res.code, playerId: res.playerId };
-      roomView = res.view;
-      onlineNotice = '';
-      connectSSE();
+          onUpdate: (v) => applyIncomingView(v),
+          onStatus: (st) => updateConnChip(st),
+          onError: (msg) => {
+            onlineNotice = msg;
+            if (subMode === 'online' && roomView) renderOnlineActive();
+          },
+        });
+        p2pSession = host;
+        session = { mode: 'p2p', code: host.code, playerId: host.playerId };
+        roomView = host.initialView;
+        onlineNotice = '';
+      }
+      onlineBusy = '';
       renderOnlineActive();
     } catch (err) {
+      onlineBusy = '';
       onlineError = err.message;
       renderOnlineSetup();
     }
   }
 
   async function handleJoinRoom(codeOverride = null) {
+    if (onlineBusy) return;
     onlineError = '';
     const code = (codeOverride || joinCodeDraft || '').trim().toUpperCase();
     if (code.length !== 4) {
@@ -237,20 +289,53 @@ export function createMultiplayerView({
       renderOnlineSetup();
       return;
     }
+
+    onlineBusy = 'joining';
+    renderOnlineSetup();
+
     try {
-      const res = await apiJson(`/api/rooms/${encodeURIComponent(code)}/join`, {
-        method: 'POST',
-        body: JSON.stringify({
+      await ensureTransportDetected();
+      if (transportMode === 'server') {
+        const res = await apiJson(`/api/rooms/${encodeURIComponent(code)}/join`, {
+          method: 'POST',
+          body: JSON.stringify({
+            playerName: joinNameDraft,
+            tutorLevel: joinTutorDraft,
+          }),
+        });
+        session = { mode: 'server', code: res.code, playerId: res.playerId };
+        roomView = res.view;
+        onlineNotice = '';
+        connectSSE();
+      } else {
+        const guest = await createP2PGuestSession({
+          code,
           playerName: joinNameDraft,
           tutorLevel: joinTutorDraft,
-        }),
-      });
-      session = { code: res.code, playerId: res.playerId };
-      roomView = res.view;
-      onlineNotice = '';
-      connectSSE();
+          onUpdate: (v) => applyIncomingView(v),
+          onStatus: (st) => updateConnChip(st),
+          onActionError: (msg) => {
+            onlineNotice = msg;
+            if (subMode === 'online' && roomView) renderOnlineActive();
+          },
+          onDisconnect: (reason) => {
+            p2pSession = null;
+            session = null;
+            roomView = null;
+            onlineError = reason || 'Disconnected from host.';
+            roundModal.classList.add('hidden');
+            render();
+          },
+        });
+        p2pSession = guest;
+        session = { mode: 'p2p', code: guest.code, playerId: guest.playerId };
+        roomView = guest.initialView;
+        onlineNotice = '';
+      }
+      onlineBusy = '';
       renderOnlineActive();
     } catch (err) {
+      onlineBusy = '';
       onlineError = err.message;
       renderOnlineSetup();
     }
@@ -258,34 +343,47 @@ export function createMultiplayerView({
 
   async function handleLeaveRoom() {
     if (!session) return;
-    const { code, playerId } = session;
+    const oldSession = session;
+    const oldP2P = p2pSession;
     closeSSE();
     session = null;
+    p2pSession = null;
     roomView = null;
     onlineRevealHint = false;
     onlineHoveredTile = null;
+    onlineNotice = '';
     roundModal.classList.add('hidden');
-    try {
-      await apiJson(`/api/rooms/${encodeURIComponent(code)}/leave`, {
-        method: 'POST',
-        body: JSON.stringify({ playerId }),
-      });
-    } catch {
-      // ignore
+    if (oldSession.mode === 'p2p' && oldP2P) {
+      oldP2P.leave();
+    } else {
+      try {
+        await apiJson(`/api/rooms/${encodeURIComponent(oldSession.code)}/leave`, {
+          method: 'POST',
+          body: JSON.stringify({ playerId: oldSession.playerId }),
+        });
+      } catch {
+        // ignore
+      }
+      loadServerAndRooms();
     }
-    loadServerAndRooms();
     render();
   }
 
   async function sendOnlineSettings(patch) {
     if (!session) return;
     try {
-      const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/settings`, {
-        method: 'POST',
-        body: JSON.stringify({ playerId: session.playerId, ...patch }),
-      });
-      roomView = res.view;
-      renderOnlineActive();
+      if (session.mode === 'p2p' && p2pSession) {
+        const nextView = await p2pSession.updateSettings(patch);
+        if (nextView) roomView = nextView;
+        renderOnlineActive();
+      } else {
+        const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/settings`, {
+          method: 'POST',
+          body: JSON.stringify({ playerId: session.playerId, ...patch }),
+        });
+        roomView = res.view;
+        renderOnlineActive();
+      }
     } catch (err) {
       onlineError = err.message;
       renderOnlineActive();
@@ -295,11 +393,16 @@ export function createMultiplayerView({
   async function sendOnlineAction(payload) {
     if (!session) return;
     try {
-      const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/action`, {
-        method: 'POST',
-        body: JSON.stringify({ playerId: session.playerId, ...payload }),
-      });
-      roomView = res.view;
+      if (session.mode === 'p2p' && p2pSession) {
+        const nextView = await p2pSession.performAction(payload);
+        if (nextView) roomView = nextView;
+      } else {
+        const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/action`, {
+          method: 'POST',
+          body: JSON.stringify({ playerId: session.playerId, ...payload }),
+        });
+        roomView = res.view;
+      }
       if (payload.type === 'discard') playSound('clack', getSoundEnabled());
       if (payload.type === 'claim' || payload.type === 'concealed_kong' || payload.type === 'added_kong') {
         playSound('claim', getSoundEnabled());
@@ -331,42 +434,20 @@ export function createMultiplayerView({
   }
 
   function renderOnlineSetup() {
-    if (hasBackendServer === false) {
-      body.innerHTML = `
-        <div class="mp-card" style="max-width:680px; margin:0 auto;">
-          <h3>Online / LAN Rooms Require the Local Server</h3>
-          <p class="small muted" style="line-height:1.55;">
-            You're viewing a static copy of the app (such as <strong>GitHub Pages</strong>), which doesn't run a live Node.js server for multi-device rooms.
-          </p>
-          <p class="small" style="line-height:1.55;">
-            <strong>Good news:</strong> <strong>Pass &amp; Play (Same Device)</strong>, <strong>Play vs AI</strong>, all <strong>7 Learn Lessons</strong>, <strong>Quick Drills</strong>, and the <strong>Rules &amp; Cheat Sheet</strong> work 100% right here in your browser!
-          </p>
-          <div class="info-box" style="margin:12px 0;">
-            <div class="small" style="font-weight:700; margin-bottom:4px;">Want multi-device Wi-Fi rooms?</div>
-            <div class="small muted">Clone the repo and run <code>npm start</code> (Node.js ≥ 18, zero npm packages). Everyone on your Wi-Fi can join via the printed LAN URL.</div>
-          </div>
-          <button type="button" class="btn btn--primary" id="btn-switch-local">Switch to Pass &amp; Play (Same Device) →</button>
-        </div>
-        <div class="mp-card" style="margin-top:16px; max-width:960px; margin-left:auto; margin-right:auto;">
-          <h3 style="margin-bottom:10px;">Tutor Assistance Levels Guide</h3>
-          <div id="tutor-legend-slot"></div>
-        </div>
-      `;
-      body.querySelector('#tutor-legend-slot').appendChild(renderTutorLegend());
-      body.querySelector('#btn-switch-local').addEventListener('click', () => {
-        userPickedSubMode = true;
-        subMode = 'local';
-        render();
-      });
-      return;
-    }
+    const isP2P = transportMode === 'p2p';
+    const isCreating = onlineBusy === 'creating';
+    const isJoining = onlineBusy === 'joining';
+    const modeBanner = isP2P
+      ? `<div class="mp-alert" style="border-color:rgba(40,163,108,0.45); background:var(--emerald-bg); color:#b9f7d7;"><strong>Live Peer-to-Peer Multiplayer Ready</strong> — play with up to 4 friends anywhere via 4-letter room code or invite link (no server required).</div>`
+      : '';
 
     body.innerHTML = `
       ${onlineError ? `<div class="mp-alert mp-alert--error">${onlineError}</div>` : ''}
+      ${modeBanner}
       <div class="mp-setup-grid">
         <div class="mp-card">
           <h3>Create a Multiplayer Table</h3>
-          <p class="small muted" style="margin-top:0;">Host 1–4 players via browser tabs or phones on the same Wi-Fi. Any empty seat is played by an AI agent automatically.</p>
+          <p class="small muted" style="margin-top:0;">${isP2P ? 'Host 1–4 players on any phone, tablet, or laptop. Any empty seat is filled by an AI agent automatically.' : 'Host 1–4 players via browser tabs or phones on the same Wi-Fi. Any empty seat is played by an AI agent automatically.'}</p>
           <div class="mp-form-grid">
             <label class="mp-field">
               <span>Your Name</span>
@@ -396,12 +477,12 @@ export function createMultiplayerView({
               </select>
             </label>
           </div>
-          <button type="button" class="btn btn--primary" id="btn-create-room" style="margin-top:14px; width:100%;">Create Room →</button>
+          <button type="button" class="btn btn--primary" id="btn-create-room" style="margin-top:14px; width:100%;" ${onlineBusy ? 'disabled' : ''}>${isCreating ? 'Creating Room…' : 'Create Room →'}</button>
         </div>
 
         <div class="mp-card">
           <h3>Join an Existing Table</h3>
-          <p class="small muted" style="margin-top:0;">Enter a friend's 4-character room code or pick an open table below.</p>
+          <p class="small muted" style="margin-top:0;">${isP2P ? 'Enter your friend\'s 4-character room code (or open their invite link).' : 'Enter a friend\'s 4-character room code or pick an open table below.'}</p>
           <div class="mp-form-grid">
             <label class="mp-field">
               <span>Room Code</span>
@@ -416,15 +497,19 @@ export function createMultiplayerView({
               <select class="select-input" id="join-tutor">${tutorOptionsHtml(TUTOR_LEVELS, joinTutorDraft)}</select>
             </label>
           </div>
-          <button type="button" class="btn btn--emerald" id="btn-join-room" style="margin-top:14px; width:100%;">Join Room</button>
+          <button type="button" class="btn btn--emerald" id="btn-join-room" style="margin-top:14px; width:100%;" ${onlineBusy ? 'disabled' : ''}>${isJoining ? 'Connecting…' : 'Join Room'}</button>
 
-          <div class="mp-open-rooms">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <strong class="small">Open Tables on This Server</strong>
-              <button type="button" class="btn btn--ghost btn--sm" id="btn-refresh-rooms">Refresh</button>
-            </div>
-            <div id="open-rooms-list"></div>
-          </div>
+          ${
+            isP2P
+              ? `<div class="mp-open-rooms"><div class="small muted" style="line-height:1.45;"><strong>How it works:</strong> The host's browser runs the game and AI agents over encrypted WebRTC peer-to-peer. Keep the host tab open during the match!</div></div>`
+              : `<div class="mp-open-rooms">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <strong class="small">Open Tables on This Server</strong>
+                    <button type="button" class="btn btn--ghost btn--sm" id="btn-refresh-rooms">Refresh</button>
+                  </div>
+                  <div id="open-rooms-list"></div>
+                </div>`
+          }
         </div>
       </div>
 
@@ -437,22 +522,24 @@ export function createMultiplayerView({
     body.querySelector('#tutor-legend-slot').appendChild(renderTutorLegend());
 
     const listEl = body.querySelector('#open-rooms-list');
-    if (openRooms.length === 0) {
-      listEl.innerHTML = `<div class="small muted">No open rooms right now — create one on the left!</div>`;
-    } else {
-      openRooms.forEach((r) => {
-        const row = document.createElement('div');
-        row.className = 'open-room-row';
-        row.innerHTML = `
-          <div>
-            <strong>${r.code}</strong> · ${r.hostName}
-            <div class="small muted">${r.humanCount}/4 humans · ${r.aiFillCount} AI fill · ${r.variant === 'classic' ? 'Classic HK' : 'Singapore'} · Max tutor: ${getTutorLevelMeta(r.tutorMaxLevel).shortLabel}</div>
-          </div>
-          <button type="button" class="btn btn--sm btn--primary">Join</button>
-        `;
-        row.querySelector('button').addEventListener('click', () => handleJoinRoom(r.code));
-        listEl.appendChild(row);
-      });
+    if (listEl) {
+      if (openRooms.length === 0) {
+        listEl.innerHTML = `<div class="small muted">No open rooms right now — create one on the left!</div>`;
+      } else {
+        openRooms.forEach((r) => {
+          const row = document.createElement('div');
+          row.className = 'open-room-row';
+          row.innerHTML = `
+            <div>
+              <strong>${r.code}</strong> · ${r.hostName}
+              <div class="small muted">${r.humanCount}/4 humans · ${r.aiFillCount} AI fill · ${r.variant === 'classic' ? 'Classic HK' : 'Singapore'} · Max tutor: ${getTutorLevelMeta(r.tutorMaxLevel).shortLabel}</div>
+            </div>
+            <button type="button" class="btn btn--sm btn--primary">Join</button>
+          `;
+          row.querySelector('button').addEventListener('click', () => handleJoinRoom(r.code));
+          listEl.appendChild(row);
+        });
+      }
     }
 
     body.querySelector('#create-name').addEventListener('input', (e) => { createNameDraft = e.target.value; });
@@ -468,13 +555,16 @@ export function createMultiplayerView({
     body.querySelector('#join-tutor').addEventListener('change', (e) => { joinTutorDraft = e.target.value; });
     body.querySelector('#btn-create-room').addEventListener('click', handleCreateRoom);
     body.querySelector('#btn-join-room').addEventListener('click', () => handleJoinRoom());
-    body.querySelector('#btn-refresh-rooms').addEventListener('click', loadServerAndRooms);
+    const refreshBtn = body.querySelector('#btn-refresh-rooms');
+    if (refreshBtn) refreshBtn.addEventListener('click', loadServerAndRooms);
   }
 
   function renderOnlineLobby() {
-    const inviteUrl = `${window.location.origin}/?room=${roomView.code}`;
-    const lanHint =
-      serverInfo.lanUrls && serverInfo.lanUrls.length > 0
+    const inviteUrl = buildInviteUrl(roomView.code);
+    const isP2P = session && session.mode === 'p2p';
+    const lanHint = isP2P
+      ? `Share the code or invite link: <code>${inviteUrl}</code> (keep the host tab open during play)`
+      : serverInfo.lanUrls && serverInfo.lanUrls.length > 0
         ? `Friends on your Wi-Fi can open: <code>${serverInfo.lanUrls[0]}/?room=${roomView.code}</code>`
         : `Share this URL or open a second tab at <code>${inviteUrl}</code>`;
     const allowedLevels = getAllowedTutorLevels(roomView.tutorMaxLevel);
@@ -488,7 +578,7 @@ export function createMultiplayerView({
             <div class="small muted" style="margin-top:4px;">${lanHint}</div>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-            <span class="conn-chip" id="mp-conn-chip">${sseStatus === 'reconnecting' ? '○ Reconnecting…' : '● Live'}</span>
+            <span class="conn-chip" id="mp-conn-chip">${connChipLabel()}</span>
             <button type="button" class="btn btn--sm" id="btn-copy-invite">Copy Invite Link</button>
             <button type="button" class="btn btn--ghost btn--sm" id="btn-leave-room">Leave Room</button>
           </div>
@@ -591,11 +681,16 @@ export function createMultiplayerView({
       });
       body.querySelector('#btn-start-mp').addEventListener('click', async () => {
         try {
-          const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/start`, {
-            method: 'POST',
-            body: JSON.stringify({ playerId: session.playerId }),
-          });
-          roomView = res.view;
+          if (session.mode === 'p2p' && p2pSession) {
+            const nextView = await p2pSession.startGame();
+            if (nextView) roomView = nextView;
+          } else {
+            const res = await apiJson(`/api/rooms/${encodeURIComponent(session.code)}/start`, {
+              method: 'POST',
+              body: JSON.stringify({ playerId: session.playerId }),
+            });
+            roomView = res.view;
+          }
           renderOnlineActive();
         } catch (err) {
           onlineNotice = err.message;
@@ -614,7 +709,7 @@ export function createMultiplayerView({
       <div class="play-toolbar">
         <div class="toolbar-group">
           <span class="room-chip">Room ${roomView.code}</span>
-          <span class="conn-chip" id="mp-conn-chip">${sseStatus === 'reconnecting' ? '○ Reconnecting…' : '● Live'}</span>
+          <span class="conn-chip" id="mp-conn-chip">${connChipLabel()}</span>
           <label class="small muted" style="display:flex; align-items:center; gap:5px;">
             Your Tutor:
             <select class="select-input" id="mp-sel-tutor">${tutorOptionsHtml(allowedLevels, roomView.effectiveTutorLevel)}</select>
@@ -1140,6 +1235,12 @@ export function createMultiplayerView({
       else renderLocalSetup();
     }
   }
+
+  window.addEventListener('beforeunload', () => {
+    if (p2pSession) {
+      try { p2pSession.leave(); } catch { /* ignore */ }
+    }
+  });
 
   render();
 

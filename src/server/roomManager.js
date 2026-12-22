@@ -1,9 +1,20 @@
-import crypto from 'node:crypto';
 import { MahjongGame } from '../engine/gameState.js';
 import { WIND_NAMES } from '../engine/tiles.js';
 import { clampTutorLevel, normalizeTutorLevel } from '../engine/tutorLevels.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomHex(byteCount) {
+  const bytes = new Uint8Array(byteCount);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteCount; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function sanitizeName(raw, fallback) {
   if (typeof raw !== 'string') return fallback;
@@ -12,7 +23,7 @@ function sanitizeName(raw, fallback) {
 }
 
 function generateId() {
-  return crypto.randomBytes(12).toString('hex');
+  return randomHex(12);
 }
 
 function generateRoomCode(existing) {
@@ -23,7 +34,7 @@ function generateRoomCode(existing) {
     }
     if (!existing.has(code)) return code;
   }
-  return crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 4);
+  return randomHex(3).toUpperCase().slice(0, 4);
 }
 
 export class RoomManager {
