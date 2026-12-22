@@ -57,9 +57,14 @@ export async function loadPeerJS() {
 
 function safeSend(conn, msg) {
   try {
-    if (conn && conn.open) conn.send(msg);
-  } catch {
-    // ignore send error on closing channel
+    if (conn && conn.open) {
+      // Round-trip through JSON to strip non-finite numbers (e.g., Infinity) and ensure clean WebRTC payloads
+      conn.send(JSON.parse(JSON.stringify(msg)));
+    }
+  } catch (err) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('P2P send failed:', err);
+    }
   }
 }
 
@@ -313,7 +318,10 @@ export async function createP2PGuestSession({
     });
 
     peer.on('open', () => {
-      conn = peer.connect(PEER_PREFIX + normalizedCode, { reliable: true });
+      conn = peer.connect(PEER_PREFIX + normalizedCode, {
+        reliable: true,
+        serialization: 'json',
+      });
 
       conn.on('open', () => {
         safeSend(conn, { type: 'join', playerName, tutorLevel });

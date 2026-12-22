@@ -456,8 +456,11 @@ export class RoomManager {
         ? g.getSelfActions(mySeat)
         : { canWin: false, concealedKongs: [], addedKongs: [] };
 
-    const myTutorAnalysis =
+    const rawAnalysis =
       effectiveTutorLevel === 'off' ? null : g.getTutorAnalysisForSeat(mySeat);
+    const myTutorAnalysis = rawAnalysis
+      ? JSON.parse(JSON.stringify(rawAnalysis))
+      : null;
 
     return {
       ...base,

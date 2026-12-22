@@ -153,6 +153,7 @@ test('P2P host + guest sync Singapore room, enforce hidden hands & tutor ceiling
     assert.equal(typeof bobStarted.game.players[0].hand.hiddenCount, 'number');
     assert.ok(Array.isArray(bobStarted.game.players[0].bonusTiles));
     assert.ok(bobStarted.myTutorAnalysis.handDetails);
+    assert.notEqual(bobStarted.myTutorAnalysis.shantenInfo.sevenPairsShanten, Infinity);
 
     // Host discards drawn tile -> Bob receives live turnNumber update
     const drawnId = started.game.drawnTile.id;

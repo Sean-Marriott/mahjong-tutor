@@ -135,6 +135,16 @@ export function createMultiplayerView({
 
   // ---------- ONLINE / LAN HELPERS ----------
   async function loadServerAndRooms() {
+    // Skip local Node API probe on static GitHub Pages host to avoid unnecessary 404s
+    if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+      hasBackendServer = false;
+      transportMode = 'p2p';
+      if (subMode === 'online' && !session) {
+        renderOnlineSetup();
+      }
+      return;
+    }
+
     try {
       const [infoRes, roomsRes] = await Promise.all([
         apiJson('/api/info'),
