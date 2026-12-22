@@ -1,0 +1,13 @@
+{
+  "name": "mahjong-tutor",
+  "version": "1.0.0",
+  "description": "Interactive zero-dependency Mahjong game and tutor web app",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
