@@ -70,6 +70,7 @@ export function createMultiplayerView({
   let onlineRevealHint = false;
   let onlineHoveredTile = null;
   let onlineRoundModalShownForTurn = -1;
+  let onlineRoundReviewSavedForTurn = -1;
 
   // ---------- Pass & Play State ----------
   let localHumanCount = 2;
@@ -364,6 +365,8 @@ export function createMultiplayerView({
     onlineRevealHint = false;
     onlineHoveredTile = null;
     onlineNotice = '';
+    onlineRoundModalShownForTurn = -1;
+    onlineRoundReviewSavedForTurn = -1;
     roundModal.classList.add('hidden');
     if (oldSession.mode === 'p2p' && oldP2P) {
       oldP2P.leave();
@@ -422,6 +425,7 @@ export function createMultiplayerView({
       if (payload.type === 'next_round') {
         roundModal.classList.add('hidden');
         onlineRoundModalShownForTurn = -1;
+        onlineRoundReviewSavedForTurn = -1;
       }
       renderOnlineActive();
     } catch (err) {
@@ -717,6 +721,25 @@ export function createMultiplayerView({
     const labelsOn = getBeginnerLabels();
     const soundOn = getSoundEnabled();
 
+    const isRoundOver = roomView.game.phase === 'round_over';
+    const roundReviewData = roomView.myGameReview || null;
+    const roundSummaryText = isRoundOver
+      ? roomView.game.eventBanner ||
+        (roomView.game.winnerInfo && roomView.game.winnerInfo.isDraw
+          ? 'Exhaustive Draw — hand finished.'
+          : 'Hand finished — view results or start the next hand.')
+      : '';
+    const roundOverBarHtml = isRoundOver
+      ? `<div class="mp-alert" id="mp-round-over-bar" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; border-color:rgba(244,197,66,0.55); background:rgba(244,197,66,0.12); color:#fff4cf;">
+          <span><strong>🏁 Hand Finished:</strong> ${roundSummaryText}</span>
+          <span style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button type="button" class="btn btn--sm" id="mp-ro-results">View Results</button>
+            ${onOpenReview && roundReviewData && roundReviewData.moves?.length > 0 ? `<button type="button" class="btn btn--sm btn--emerald" id="mp-ro-review">📊 Game Review</button>` : ''}
+            <button type="button" class="btn btn--sm btn--primary" id="mp-ro-next">Play Next Hand →</button>
+          </span>
+        </div>`
+      : '';
+
     body.innerHTML = `
       <div class="play-toolbar">
         <div class="toolbar-group">
@@ -736,6 +759,7 @@ export function createMultiplayerView({
         </div>
       </div>
       ${onlineNotice ? `<div class="mp-alert">${onlineNotice}</div>` : ''}
+      ${roundOverBarHtml}
       <div class="play-layout">
         <div class="table-frame"><div class="table-felt" id="mp-table-felt"></div></div>
         <aside class="tutor-panel" id="mp-tutor-panel"></aside>
@@ -750,6 +774,7 @@ export function createMultiplayerView({
     if (roomView.isHost) {
       body.querySelector('#mp-btn-lobby').addEventListener('click', () => {
         onlineRoundModalShownForTurn = -1;
+        onlineRoundReviewSavedForTurn = -1;
         roundModal.classList.add('hidden');
         sendOnlineAction({ type: 'return_lobby' });
       });
@@ -824,30 +849,57 @@ export function createMultiplayerView({
       },
     });
 
-    if (roomView.game.phase === 'round_over') {
+    const openOnlineRoundModal = () => {
+      renderRoundOverModal(roundModal, {
+        gameView: roomView.game,
+        perspectiveSeat: roomView.mySeat,
+        reviewData: roomView.myGameReview || null,
+        onOpenReview,
+        onClose: () => roundModal.classList.add('hidden'),
+        onNextHand: () => sendOnlineAction({ type: 'next_round' }),
+        onBackToLobby: roomView.isHost
+          ? () => {
+              onlineRoundModalShownForTurn = -1;
+              onlineRoundReviewSavedForTurn = -1;
+              roundModal.classList.add('hidden');
+              sendOnlineAction({ type: 'return_lobby' });
+            }
+          : null,
+      });
+    };
+
+    if (isRoundOver) {
+      const resultsBtn = body.querySelector('#mp-ro-results');
+      if (resultsBtn) resultsBtn.addEventListener('click', openOnlineRoundModal);
+      const reviewBtn = body.querySelector('#mp-ro-review');
+      if (reviewBtn && onOpenReview && roundReviewData) {
+        reviewBtn.addEventListener('click', () => {
+          roundModal.classList.add('hidden');
+          onOpenReview(roundReviewData);
+        });
+      }
+      const nextBtn = body.querySelector('#mp-ro-next');
+      if (nextBtn) nextBtn.addEventListener('click', () => sendOnlineAction({ type: 'next_round' }));
+
       const roundKey = roomView.game.roundNumber * 1000 + roomView.game.turnNumber;
       if (onlineRoundModalShownForTurn !== roundKey) {
         onlineRoundModalShownForTurn = roundKey;
-        const reviewData = roomView.myGameReview || null;
-        if (onSaveReview && reviewData && reviewData.moves.length > 0) onSaveReview(reviewData);
-        renderRoundOverModal(roundModal, {
-          gameView: roomView.game,
-          perspectiveSeat: roomView.mySeat,
-          reviewData,
-          onOpenReview,
-          onClose: () => roundModal.classList.add('hidden'),
-          onNextHand: () => sendOnlineAction({ type: 'next_round' }),
-          onBackToLobby: roomView.isHost
-            ? () => {
-                roundModal.classList.add('hidden');
-                sendOnlineAction({ type: 'return_lobby' });
-              }
-            : null,
-        });
+        if (roundReviewData && roundReviewData.moves?.length > 0) {
+          onlineRoundReviewSavedForTurn = roundKey;
+          if (onSaveReview) onSaveReview(roundReviewData);
+        }
+        openOnlineRoundModal();
+      } else if (roundReviewData && onlineRoundReviewSavedForTurn !== roundKey) {
+        onlineRoundReviewSavedForTurn = roundKey;
+        if (onSaveReview && roundReviewData.moves?.length > 0) onSaveReview(roundReviewData);
+        if (!roundModal.classList.contains('hidden')) {
+          openOnlineRoundModal();
+        }
       }
     } else {
       roundModal.classList.add('hidden');
       onlineRoundModalShownForTurn = -1;
+      onlineRoundReviewSavedForTurn = -1;
     }
   }
 
@@ -1261,6 +1313,21 @@ export function createMultiplayerView({
       try { p2pSession.leave(); } catch { /* ignore */ }
     }
   });
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (
+        document.visibilityState === 'visible' &&
+        session &&
+        session.mode === 'p2p' &&
+        p2pSession &&
+        !p2pSession.isHost &&
+        typeof p2pSession.requestSync === 'function'
+      ) {
+        p2pSession.requestSync();
+      }
+    });
+  }
 
   render();
 

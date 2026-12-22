@@ -12,6 +12,102 @@ const ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
+const MAX_FRAME_BYTES = 10000;
+const CHUNK_DATA_MAX_BYTES = 4500;
+const CHUNK_TTL_MS = 30000;
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+let nextChunkId = 1;
+
+function utf8ByteLength(str) {
+  if (utf8Encoder) return utf8Encoder.encode(str).byteLength;
+  return unescape(encodeURIComponent(str)).length;
+}
+
+function splitStringByUtf8Bytes(str, maxBytes = CHUNK_DATA_MAX_BYTES) {
+  const chunks = [];
+  let i = 0;
+  while (i < str.length) {
+    let end = i;
+    let bytes = 0;
+    while (end < str.length) {
+      const code = str.codePointAt(end);
+      const charLen = code > 0xffff ? 2 : 1;
+      const charBytes =
+        code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+      // Reserve extra headroom for JSON escaping (quotes, backslashes, control chars)
+      const escapedBytes =
+        code === 0x22 || code === 0x5c || code === 0x08 || code === 0x0c || code === 0x0a || code === 0x0d || code === 0x09
+          ? charBytes + 1
+          : code < 0x20
+            ? 6
+            : charBytes;
+      if (bytes + escapedBytes > maxBytes && end > i) break;
+      bytes += escapedBytes;
+      end += charLen;
+    }
+    chunks.push(str.slice(i, end));
+    i = end;
+  }
+  return chunks;
+}
+
+function createChunkedReceiver(onMessage) {
+  const pending = new Map(); // id -> { parts, received, total, createdAt }
+
+  function pruneExpired(now) {
+    for (const [id, entry] of pending.entries()) {
+      if (now - entry.createdAt > CHUNK_TTL_MS) {
+        pending.delete(id);
+      }
+    }
+  }
+
+  return (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type !== '__chunk') {
+      onMessage(msg);
+      return;
+    }
+
+    const { id, index, total, data } = msg;
+    if (
+      typeof id !== 'string' ||
+      !Number.isInteger(index) ||
+      !Number.isInteger(total) ||
+      total <= 0 ||
+      index < 0 ||
+      index >= total ||
+      typeof data !== 'string'
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    if (pending.size > 0) pruneExpired(now);
+
+    let entry = pending.get(id);
+    if (!entry) {
+      entry = { parts: new Array(total), received: 0, total, createdAt: now };
+      pending.set(id, entry);
+    }
+    if (entry.parts[index] === undefined) {
+      entry.parts[index] = data;
+      entry.received += 1;
+    }
+    if (entry.received === entry.total) {
+      pending.delete(id);
+      try {
+        const parsed = JSON.parse(entry.parts.join(''));
+        onMessage(parsed);
+      } catch (err) {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('P2P chunk reassembly failed:', err);
+        }
+      }
+    }
+  };
+}
+
 let peerJsLoadPromise = null;
 
 function loadScript(src, timeoutMs = 10000) {
@@ -57,15 +153,41 @@ export async function loadPeerJS() {
 
 function safeSend(conn, msg) {
   try {
-    if (conn && conn.open) {
-      // Round-trip through JSON to strip non-finite numbers (e.g., Infinity) and ensure clean WebRTC payloads
-      conn.send(JSON.parse(JSON.stringify(msg)));
+    if (!conn || !conn.open) return;
+    // Round-trip through JSON to strip non-finite numbers (e.g., Infinity) and ensure clean WebRTC payloads
+    const json = JSON.stringify(msg);
+    if (utf8ByteLength(json) <= MAX_FRAME_BYTES) {
+      conn.send(JSON.parse(json));
+      return;
+    }
+    const id = `c${nextChunkId++}-${Date.now().toString(36)}`;
+    const parts = splitStringByUtf8Bytes(json, CHUNK_DATA_MAX_BYTES);
+    const total = parts.length;
+    for (let index = 0; index < total; index++) {
+      conn.send({ type: '__chunk', id, index, total, data: parts[index] });
     }
   } catch (err) {
     if (typeof console !== 'undefined' && console.warn) {
       console.warn('P2P send failed:', err);
     }
   }
+}
+
+function sendGuestView(conn, view) {
+  if (!view) return;
+  if (view.game && view.game.phase === 'round_over' && view.myGameReview) {
+    // Stage 1: Send tiny round_over view immediately so the guest sees the finished hand right away
+    safeSend(conn, { type: 'view', view: { ...view, myGameReview: null } });
+    // Stage 2: Stream the larger Game Review payload (automatically chunked if > MAX_FRAME_BYTES)
+    safeSend(conn, {
+      type: 'review',
+      roundNumber: view.game.roundNumber,
+      turnNumber: view.game.turnNumber,
+      review: view.myGameReview,
+    });
+    return;
+  }
+  safeSend(conn, { type: 'view', view });
 }
 
 export async function createP2PHostSession({
@@ -79,9 +201,10 @@ export async function createP2PHostSession({
   onStatus,
   onError,
   PeerClass = null,
+  roomManager: externalRoomManager = null,
 } = {}) {
   const PeerCtor = PeerClass || (await loadPeerJS());
-  const roomManager = new RoomManager({ rng });
+  const roomManager = externalRoomManager || new RoomManager({ rng });
   const guestConns = new Map(); // playerId -> { conn, unsub }
 
   let created = roomManager.createRoom({
@@ -183,7 +306,7 @@ export async function createP2PHostSession({
       }
     };
 
-    conn.on('data', (msg) => {
+    conn.on('data', createChunkedReceiver((msg) => {
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'join') {
@@ -198,7 +321,7 @@ export async function createP2PHostSession({
         }
         guestPlayerId = res.playerId;
         const unsub = roomManager.subscribe(code, guestPlayerId, (view) => {
-          safeSend(conn, { type: 'view', view });
+          sendGuestView(conn, view);
         });
         guestConns.set(guestPlayerId, { conn, unsub });
         safeSend(conn, {
@@ -219,10 +342,12 @@ export async function createP2PHostSession({
       } else if (msg.type === 'action') {
         const res = roomManager.performAction(code, guestPlayerId, msg.payload || {});
         if (res.error) safeSend(conn, { type: 'action_error', error: res.error });
+      } else if (msg.type === 'sync') {
+        sendGuestView(conn, roomManager.getViewForPlayer(code, guestPlayerId));
       } else if (msg.type === 'leave') {
         cleanupGuest(true);
       }
-    });
+    }));
 
     conn.on('close', () => cleanupGuest(true));
     conn.on('error', () => cleanupGuest(true));
@@ -291,6 +416,7 @@ export async function createP2PGuestSession({
     let settled = false;
     let leavingManually = false;
     let guestPlayerId = null;
+    let latestView = null;
 
     const fail = (message) => {
       if (settled) return;
@@ -327,7 +453,7 @@ export async function createP2PGuestSession({
         safeSend(conn, { type: 'join', playerName, tutorLevel });
       });
 
-      conn.on('data', (msg) => {
+      conn.on('data', createChunkedReceiver((msg) => {
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'join_error') {
@@ -339,6 +465,7 @@ export async function createP2PGuestSession({
           settled = true;
           clearTimeout(timeout);
           guestPlayerId = msg.playerId;
+          latestView = msg.view;
           if (onStatus) onStatus('connected');
 
           resolve({
@@ -358,6 +485,9 @@ export async function createP2PGuestSession({
               safeSend(conn, { type: 'action', payload });
               return null;
             },
+            requestSync() {
+              safeSend(conn, { type: 'sync' });
+            },
             leave() {
               leavingManually = true;
               safeSend(conn, { type: 'leave' });
@@ -369,7 +499,19 @@ export async function createP2PGuestSession({
         }
 
         if (msg.type === 'view') {
+          latestView = msg.view;
           if (onUpdate) onUpdate(msg.view);
+        } else if (msg.type === 'review') {
+          if (
+            latestView &&
+            latestView.game &&
+            latestView.game.phase === 'round_over' &&
+            latestView.game.roundNumber === msg.roundNumber &&
+            latestView.game.turnNumber === msg.turnNumber
+          ) {
+            latestView = { ...latestView, myGameReview: msg.review };
+            if (onUpdate) onUpdate(latestView);
+          }
         } else if (msg.type === 'action_error') {
           if (onActionError) onActionError(msg.error || 'That move is not legal right now.');
         } else if (msg.type === 'host_closed') {
@@ -378,7 +520,7 @@ export async function createP2PGuestSession({
           }
           try { peer.destroy(); } catch { /* ignore */ }
         }
-      });
+      }));
 
       conn.on('close', () => {
         if (!settled) {

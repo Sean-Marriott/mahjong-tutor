@@ -326,6 +326,40 @@ test('HTTP + SSE API syncs room creation, join, start, and discard between 2 pla
     await new Promise((r) => setTimeout(r, 80));
     const afterDisc = bobEvents[bobEvents.length - 1];
     assert.equal(afterDisc.game.turnNumber, 2);
+
+    // Round-over omits unnecessary myTutorAnalysis while preserving winnerInfo and myGameReview for both players
+    const room = rm.rooms.get(code);
+    let id = 9900;
+    const tile = (type) => ({ id: id++, type });
+    const winHand = [
+      tile(0), tile(0), tile(0),
+      tile(1), tile(1), tile(1),
+      tile(2), tile(2), tile(2),
+      tile(31), tile(31), tile(31),
+      tile(4), tile(4),
+    ];
+    room.game.state.players[0].hand = winHand;
+    room.game.state.players[0].openMelds = [];
+    room.game.state.currentPlayer = 0;
+    room.game.state.phase = 'player_turn';
+    room.game.state.drawnTile = winHand[winHand.length - 1];
+
+    const winRes = await post(`/api/rooms/${code}/action`, {
+      playerId: aliceId,
+      type: 'self_win',
+    });
+    assert.equal(winRes.status, 200);
+    assert.equal(winRes.data.view.game.phase, 'round_over');
+    assert.equal(winRes.data.view.myTutorAnalysis, null);
+    assert.ok(winRes.data.view.game.winnerInfo);
+    assert.ok(winRes.data.view.myGameReview);
+
+    await new Promise((r) => setTimeout(r, 80));
+    const bobRoundOver = bobEvents[bobEvents.length - 1];
+    assert.equal(bobRoundOver.game.phase, 'round_over');
+    assert.equal(bobRoundOver.myTutorAnalysis, null);
+    assert.equal(bobRoundOver.game.winnerInfo.seat, 0);
+    assert.ok(bobRoundOver.myGameReview);
   } finally {
     if (sseReq) sseReq.destroy();
     rm.dispose();

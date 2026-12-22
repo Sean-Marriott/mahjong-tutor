@@ -457,7 +457,9 @@ export class RoomManager {
         : { canWin: false, concealedKongs: [], addedKongs: [] };
 
     const rawAnalysis =
-      effectiveTutorLevel === 'off' ? null : g.getTutorAnalysisForSeat(mySeat);
+      effectiveTutorLevel === 'off' || s.phase === 'round_over'
+        ? null
+        : g.getTutorAnalysisForSeat(mySeat);
     const myTutorAnalysis = rawAnalysis
       ? JSON.parse(JSON.stringify(rawAnalysis))
       : null;
